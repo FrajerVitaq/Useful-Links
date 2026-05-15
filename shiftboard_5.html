@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShiftBoard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    @media print {
+      body { background: white !important; }
+      .no-print { display: none !important; }
+      .print-full { width: 100% !important; max-width: none !important; }
+      @page { size: A4 landscape; margin: 8mm; }
+      .print-table { font-size: 7px !important; }
+      .cell-label { font-size: 7px !important; }
+    }
+    /* Smooth scrollbar for table */
+    .table-scroll::-webkit-scrollbar { height: 4px; }
+    .table-scroll::-webkit-scrollbar-track { background: transparent; }
+    .table-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+    .table-scroll::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+    /* Password modal backdrop */
+    .modal-backdrop {
+      position: fixed; inset: 0;
+      background: rgba(15,23,42,0.6);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+      display: flex; align-items: center; justify-content: center;
+    }
+    /* Shake animation */
+    @keyframes shake {
+      0%,100%{transform:translateX(0)} 20%{transform:translateX(-6px)} 40%{transform:translateX(6px)} 60%{transform:translateX(-4px)} 80%{transform:translateX(4px)}
+    }
+    .shake { animation: shake 0.4s ease; }
+  </style>
+</head>
+<body class="bg-slate-50">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useRef, useEffect, useCallback } = React;
+
+    // ─── CONSTANTS ───────────────────────────────────────────────────────────
+
+    const ADMIN_PASSWORD = "Brigády25";
+
+    const CZECH_HOLIDAYS_2025 = [
+      "2025-01-01","2025-04-18","2025-04-21","2025-05-01","2025-05-08",
+      "2025-07-05","2025-07-06","2025-09-28","2025-10-28","2025-11-17",
+      "2025-12-24","2025-12-25","2025-12-26"
+    ];
+    const CZECH_HOLIDAYS_2026 = [
+      "2026-01-01","2026-04-03","2026-04-06","2026-05-01","2026-05-08",
+      "2026-07-05","2026-07-06","2026-09-28","2026-10-28","2026-11-17",
+      "2026-12-24","2026-12-25","2026-12-26"
+    ];
+    const ALL_HOLIDAYS = [...CZECH_HOLIDAYS_2025, ...CZECH_HOLIDAYS_2026];
+
+    const SHIFT_OPTIONS = [
+      { value: "free",     label: "Volno",      shortLabel: "VOLNO",    color: "bg-emerald-100 text-emerald-700 border-emerald-200" },
+      { value: "unable",   label: "Nemohu",     shortLabel: "✗",        color: "bg-red-100 text-red-700 border-red-200" },
+      { value: "possible", label: "Možná",      shortLabel: "?",        color: "bg-amber-100 text-amber-700 border-amber-200" },
+      { value: "morning",  label: "9:00–17:00", shortLabel: "9–17",     color: "bg-sky-100 text-sky-800 border-sky-200" },
+      { value: "evening",  label: "13:00–20:00",shortLabel: "13–20",    color: "bg-indigo-100 text-indigo-800 border-indigo-200" },
+      { value: "full",     label: "8:00–20:00", shortLabel: "8–20",     color: "bg-violet-100 text-violet-800 border-violet-200" },
+      { value: "",         label: "— Smazat",   shortLabel: "—",        color: "bg-white text-slate-400 border-slate-200" },
+    ];
+
+    const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    const DAYS_SHORT = ["Su","Mo","Tu","We","Th","Fr","Sa"];
+
+    const INITIAL_EMPLOYEES = [
+      { id: 1, name: "Jana Novotná",    role: "main",      order: 0, shiftMin: 3, shiftMax: 5, pref: "morning" },
+      { id: 2, name: "Tomáš Kovář",     role: "main",      order: 1, shiftMin: 3, shiftMax: 5, pref: "any" },
+      { id: 3, name: "Eva Blahová",     role: "main",      order: 2, shiftMin: 3, shiftMax: 5, pref: "evening" },
+      { id: 4, name: "Martin Šimánek",  role: "brigadier", order: 3, shiftMin: 2, shiftMax: 3, pref: "any" },
+      { id: 5, name: "Lucie Horáčková", role: "brigadier", order: 4, shiftMin: 2, shiftMax: 3, pref: "morning" },
+      { id: 6, name: "Pavel Dvořák",    role: "brigadier", order: 5, shiftMin: 1, shiftMax: 2, pref: "evening" },
+    ];
+
+    // ─── HELPERS ─────────────────────────────────────────────────────────────
+
+    function getDaysInMonth(year, month) {
+      return new Date(year, month + 1, 0).getDate();
+    }
+    function isWeekend(year, month, day) {
+      const d = new Date(year, month, day).getDay();
+      return d === 0 || d === 6;
+    }
+    function isHoliday(year, month, day) {
+      const dk = `${year}-${String(month+1).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+      return ALL_HOLIDAYS.includes(dk);
+    }
+    function getDayOfWeek(year, month, day) {
+      return new Date(year, month, day).getDay();
+    }
+
+    // ─── PASSWORD MODAL ───────────────────────────────────────────────────────
+
+    function PasswordModal({ onSuccess, onCancel }) {
+      const [pw, setPw] = useState("");
+      const [error, setError] = useState(false);
+      const [shaking, setShaking] = useState(false);
+      const inputRef = useRef(null);
+
+      useEffect(() => { inputRef.current && inputRef.current.focus(); }, []);
+
+      function attempt() {
+        if (pw === ADMIN_PASSWORD) {
+          onSuccess();
+        } else {
+          setError(true);
+          setShaking(true);
+          setPw("");
+          setTimeout(() => setShaking(false), 400);
+        }
+      }
+
+      return (
+        <div className="modal-backdrop" onClick={onCancel}>
+          <div
+            className={`bg-white rounded-2xl shadow-2xl p-6 w-80 border border-slate-200 ${shaking ? "shake" : ""}`}
+            onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-10 h-10 rounded-xl bg-slate-900 flex items-center justify-center">
+                <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+                  <rect x="3" y="8" width="12" height="9" rx="2" stroke="white" strokeWidth="1.5"/>
+                  <path d="M6 8V5.5a3 3 0 016 0V8" stroke="white" strokeWidth="1.5" strokeLinecap="round"/>
+                  <circle cx="9" cy="12.5" r="1.25" fill="white"/>
+                </svg>
+              </div>
+              <div>
+                <div className="font-bold text-slate-900 text-sm">Admin přístup</div>
+                <div className="text-xs text-slate-400">Zadejte heslo pro pokračování</div>
+              </div>
+            </div>
+
+            <input
+              ref={inputRef}
+              type="password"
+              value={pw}
+              onChange={e => { setPw(e.target.value); setError(false); }}
+              onKeyDown={e => e.key === "Enter" && attempt()}
+              placeholder="Heslo…"
+              className={`w-full border rounded-xl px-3 py-2.5 text-sm mb-1 focus:outline-none focus:ring-2 transition-all
+                ${error ? "border-red-300 ring-red-200 bg-red-50" : "border-slate-200 focus:ring-blue-400"}`}
+            />
+            {error && (
+              <p className="text-xs text-red-500 mb-3 px-1">Nesprávné heslo. Zkuste znovu.</p>
+            )}
+            {!error && <div className="mb-3"/>}
+
+            <div className="flex gap-2">
+              <button
+                onClick={onCancel}
+                className="flex-1 py-2 rounded-xl border border-slate-200 text-sm text-slate-600 hover:bg-slate-50 transition-colors font-medium">
+                Zrušit
+              </button>
+              <button
+                onClick={attempt}
+                className="flex-1 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-700 transition-colors">
+                Přihlásit
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── MAIN APP ─────────────────────────────────────────────────────────────
+
+    function ShiftScheduler() {
+      const today = new Date();
+      const [year, setYear] = useState(today.getFullYear());
+      const [month, setMonth] = useState(today.getMonth());
+      const [season, setSeason] = useState("winter");
+      const [mode, setMode] = useState("view");
+      const [isAdmin, setIsAdmin] = useState(false);
+      const [showPasswordModal, setShowPasswordModal] = useState(false);
+      const [employees, setEmployees] = useState(INITIAL_EMPLOYEES);
+      const [schedule, setSchedule] = useState({});
+      const [activeCell, setActiveCell] = useState(null);
+      const [showEmployeePanel, setShowEmployeePanel] = useState(false);
+      const [showSettingsPanel, setShowSettingsPanel] = useState(false);
+      const [dragId, setDragId] = useState(null);
+      const [dragOver, setDragOver] = useState(null);
+      const [socialTies, setSocialTies] = useState([]);
+      const [newEmpName, setNewEmpName] = useState("");
+      const [newEmpRole, setNewEmpRole] = useState("brigadier");
+      const popupRef = useRef(null);
+
+      const days = getDaysInMonth(year, month);
+
+      useEffect(() => {
+        function handler(e) {
+          if (popupRef.current && !popupRef.current.contains(e.target)) {
+            setActiveCell(null);
+          }
+        }
+        document.addEventListener("mousedown", handler);
+        return () => document.removeEventListener("mousedown", handler);
+      }, []);
+
+      const sortedEmployees = [...employees].sort((a, b) => {
+        if (a.role !== b.role) return a.role === "main" ? -1 : 1;
+        return a.order - b.order;
+      });
+
+      function getShift(empId, dk) { return schedule[`${empId}_${dk}`] || ""; }
+
+      function setShift(empId, dk, val) {
+        setSchedule(s => ({ ...s, [`${empId}_${dk}`]: val }));
+        setActiveCell(null);
+      }
+
+      function countShifts(empId) {
+        return Object.entries(schedule).filter(([k, v]) =>
+          k.startsWith(`${empId}_`) && (v === "morning" || v === "evening" || v === "full")
+        ).length;
+      }
+
+      function handleDragStart(e, id) { setDragId(id); }
+      function handleDragOver(e, id) { e.preventDefault(); setDragOver(id); }
+      function handleDrop(e, targetId) {
+        e.preventDefault();
+        if (dragId === targetId) return;
+        setEmployees(prev => {
+          const arr = [...prev];
+          const fromIdx = arr.findIndex(e => e.id === dragId);
+          const toIdx = arr.findIndex(e => e.id === targetId);
+          const [moved] = arr.splice(fromIdx, 1);
+          arr.splice(toIdx, 0, moved);
+          return arr.map((e, i) => ({ ...e, order: i }));
+        });
+        setDragId(null); setDragOver(null);
+      }
+
+      function addEmployee() {
+        if (!newEmpName.trim()) return;
+        const newId = Math.max(0, ...employees.map(e => e.id)) + 1;
+        setEmployees(prev => [...prev, {
+          id: newId, name: newEmpName.trim(), role: newEmpRole,
+          order: prev.length, shiftMin: 2, shiftMax: 4, pref: "any"
+        }]);
+        setNewEmpName("");
+      }
+
+      function removeEmployee(id) {
+        setEmployees(prev => prev.filter(e => e.id !== id));
+        setSchedule(prev => {
+          const next = { ...prev };
+          Object.keys(next).filter(k => k.startsWith(`${id}_`)).forEach(k => delete next[k]);
+          return next;
+        });
+      }
+
+      function updateEmployee(id, field, value) {
+        setEmployees(prev => prev.map(e => e.id === id ? { ...e, [field]: value } : e));
+      }
+
+      function toggleSocialTie(id1, id2) {
+        const sorted = [Math.min(id1, id2), Math.max(id1, id2)];
+        setSocialTies(prev => {
+          const exists = prev.find(p => p[0] === sorted[0] && p[1] === sorted[1]);
+          if (exists) return prev.filter(p => !(p[0] === sorted[0] && p[1] === sorted[1]));
+          return [...prev, sorted];
+        });
+      }
+
+      function hasSocialTie(id1, id2) {
+        const sorted = [Math.min(id1, id2), Math.max(id1, id2)];
+        return socialTies.some(p => p[0] === sorted[0] && p[1] === sorted[1]);
+      }
+
+      function handleAdminClick() {
+        if (isAdmin) {
+          // Toggle off
+          setIsAdmin(false);
+          setMode("view");
+          setShowEmployeePanel(false);
+          setShowSettingsPanel(false);
+          setActiveCell(null);
+        } else {
+          setShowPasswordModal(true);
+        }
+      }
+
+      function handlePasswordSuccess() {
+        setIsAdmin(true);
+        setMode("admin");
+        setShowPasswordModal(false);
+      }
+
+      return (
+        <div className="min-h-screen bg-slate-50 font-sans">
+
+          {/* Password Modal */}
+          {showPasswordModal && (
+            <PasswordModal
+              onSuccess={handlePasswordSuccess}
+              onCancel={() => setShowPasswordModal(false)}
+            />
+          )}
+
+          {/* ── HEADER ── */}
+          <header className="no-print bg-white border-b border-slate-200 px-4 py-3 shadow-sm sticky top-0 z-30">
+            <div className="flex items-center gap-3 flex-wrap w-full mx-auto" style={{maxWidth:"1400px"}}>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-slate-900 flex items-center justify-center flex-shrink-0">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <rect x="1" y="2" width="14" height="12" rx="2" stroke="white" strokeWidth="1.5"/>
+                    <path d="M1 6h14" stroke="white" strokeWidth="1.5"/>
+                    <path d="M5 1v2M11 1v2" stroke="white" strokeWidth="1.5" strokeLinecap="round"/>
+                    <rect x="4" y="9" width="2" height="2" rx="0.5" fill="white"/>
+                    <rect x="7" y="9" width="2" height="2" rx="0.5" fill="white"/>
+                    <rect x="10" y="9" width="2" height="2" rx="0.5" fill="white"/>
+                  </svg>
+                </div>
+                <span className="font-bold text-slate-900 text-sm tracking-tight">ShiftBoard</span>
+              </div>
+
+              {/* Month nav */}
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => { if (month === 0) { setMonth(11); setYear(y => y-1); } else setMonth(m => m-1); }}
+                  className="w-7 h-7 rounded flex items-center justify-center hover:bg-slate-100 text-slate-500 hover:text-slate-900 transition-colors text-lg leading-none">
+                  ‹
+                </button>
+                <span className="text-sm font-semibold text-slate-900 w-36 text-center select-none">
+                  {MONTHS[month]} {year}
+                </span>
+                <button
+                  onClick={() => { if (month === 11) { setMonth(0); setYear(y => y+1); } else setMonth(m => m+1); }}
+                  className="w-7 h-7 rounded flex items-center justify-center hover:bg-slate-100 text-slate-500 hover:text-slate-900 transition-colors text-lg leading-none">
+                  ›
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto flex-wrap">
+                {/* Season toggle */}
+                <div className="flex items-center bg-slate-100 rounded-lg p-0.5 gap-0.5">
+                  <button onClick={() => setSeason("winter")}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${season === "winter" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
+                    ❄️ Winter
+                  </button>
+                  <button onClick={() => setSeason("summer")}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${season === "summer" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
+                    ☀️ Summer
+                  </button>
+                </div>
+
+                {/* Admin button */}
+                <button
+                  onClick={handleAdminClick}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5
+                    ${isAdmin ? "bg-slate-900 text-white" : "border border-slate-300 text-slate-600 hover:bg-slate-50"}`}>
+                  <svg width="11" height="11" viewBox="0 0 11 11" fill="none">
+                    <rect x="1.5" y="5" width="8" height="5.5" rx="1.2" stroke="currentColor" strokeWidth="1.2"/>
+                    <path d="M3.5 5V3.5a2 2 0 014 0V5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/>
+                  </svg>
+                  {isAdmin ? "Admin ✓" : "Admin"}
+                </button>
+
+                {isAdmin && (
+                  <>
+                    <button
+                      onClick={() => { setShowEmployeePanel(v => !v); setShowSettingsPanel(false); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${showEmployeePanel ? "bg-blue-600 text-white" : "bg-slate-800 text-white hover:bg-slate-700"}`}>
+                      👥 Zaměstnanci
+                    </button>
+                    <button
+                      onClick={() => { setShowSettingsPanel(v => !v); setShowEmployeePanel(false); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${showSettingsPanel ? "bg-slate-100 border-slate-400 text-slate-900" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>
+                      ⚙️ Nastavení
+                    </button>
+                  </>
+                )}
+
+                <button onClick={() => window.print()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors">
+                  🖨 Tisk
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div className="flex justify-center bg-slate-50">
+            <div className="flex w-full bg-white" style={{maxWidth:"1400px"}}>
+
+              {/* ── SIDEBAR ── */}
+              {(showEmployeePanel || showSettingsPanel) && isAdmin && (
+                <aside className="no-print w-56 bg-white border-r border-slate-200 min-h-screen p-3 flex-shrink-0">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="font-semibold text-slate-900 text-sm">
+                      {showEmployeePanel ? "Správa zaměstnanců" : "Nastavení & podmínky"}
+                    </h2>
+                    <button
+                      onClick={() => { setShowEmployeePanel(false); setShowSettingsPanel(false); }}
+                      className="w-6 h-6 rounded flex items-center justify-center hover:bg-slate-100 text-slate-400 text-sm">
+                      ✕
+                    </button>
+                  </div>
+
+                  {showEmployeePanel && (
+                    <EmployeePanel
+                      employees={sortedEmployees}
+                      onAdd={addEmployee}
+                      onRemove={removeEmployee}
+                      onUpdate={updateEmployee}
+                      newEmpName={newEmpName}
+                      setNewEmpName={setNewEmpName}
+                      newEmpRole={newEmpRole}
+                      setNewEmpRole={setNewEmpRole}
+                      dragId={dragId}
+                      dragOver={dragOver}
+                      onDragStart={handleDragStart}
+                      onDragOver={handleDragOver}
+                      onDrop={handleDrop}
+                      countShifts={countShifts}
+                    />
+                  )}
+
+                  {showSettingsPanel && (
+                    <SettingsPanel
+                      employees={sortedEmployees}
+                      season={season}
+                      socialTies={socialTies}
+                      hasSocialTie={hasSocialTie}
+                      toggleSocialTie={toggleSocialTie}
+                      onUpdate={updateEmployee}
+                    />
+                  )}
+                </aside>
+              )}
+
+              {/* ── MAIN TABLE ── */}
+              <main className="flex-1 p-4 min-w-0 print-full" style={{width:"75%"}}>
+                {/* Legend */}
+                <div className="no-print flex items-center gap-2 mb-3 flex-wrap">
+                  {SHIFT_OPTIONS.filter(o => o.value).map(o => (
+                    <span key={o.value} className={`text-xs px-2 py-0.5 rounded-full border font-medium ${o.color}`}>
+                      {o.shortLabel} = {o.label}
+                    </span>
+                  ))}
+                  <span className="text-xs px-2 py-0.5 rounded-full border bg-orange-50 text-orange-600 border-orange-200 font-medium">
+                    🟠 Víkend / Svátek
+                  </span>
+                  <span className="text-xs text-slate-400 ml-auto hidden md:block">
+                    {season === "summer" ? "☀️ Léto: 3 všední / 4 víkend" : "❄️ Zima: 2 zaměstnanci za den"}
+                  </span>
+                </div>
+
+                <ScheduleTable
+                  year={year}
+                  month={month}
+                  days={days}
+                  employees={sortedEmployees}
+                  isAdmin={isAdmin}
+                  activeCell={activeCell}
+                  setActiveCell={setActiveCell}
+                  getShift={getShift}
+                  countShifts={countShifts}
+                  popupRef={popupRef}
+                  onSetShift={setShift}
+                />
+              </main>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── SCHEDULE TABLE ───────────────────────────────────────────────────────
+
+    function ScheduleTable({ year, month, days, employees, isAdmin, activeCell, setActiveCell, getShift, countShifts, popupRef, onSetShift }) {
+      const dayNums = Array.from({ length: days }, (_, i) => i + 1);
+      const scrollRef = useRef(null);
+      const [isDragging, setIsDragging] = useState(false);
+      const [startX, setStartX] = useState(0);
+      const [scrollLeft, setScrollLeft] = useState(0);
+
+      // Mouse drag scroll
+      function onMouseDown(e) {
+        if (e.target.closest("td") && isAdmin) return; // let cell clicks through
+        setIsDragging(true);
+        setStartX(e.pageX - scrollRef.current.offsetLeft);
+        setScrollLeft(scrollRef.current.scrollLeft);
+      }
+      function onMouseMove(e) {
+        if (!isDragging) return;
+        e.preventDefault();
+        const x = e.pageX - scrollRef.current.offsetLeft;
+        scrollRef.current.scrollLeft = scrollLeft - (x - startX);
+      }
+      function onMouseUp() { setIsDragging(false); }
+
+      return (
+        <div
+          ref={scrollRef}
+          className="table-scroll rounded-xl border border-slate-200 shadow-sm bg-white overflow-x-auto print-table"
+          style={{ cursor: isDragging ? "grabbing" : "default", WebkitOverflowScrolling: "touch", touchAction: "pan-x pan-y" }}
+          onMouseDown={onMouseDown}
+          onMouseMove={onMouseMove}
+          onMouseUp={onMouseUp}
+          onMouseLeave={onMouseUp}
+        >
+          <table className="border-collapse text-xs" style={{minWidth: "max-content", width:"100%"}}>
+            <thead>
+              <tr className="bg-slate-900 text-white">
+                <th className="sticky left-0 z-20 bg-slate-900 text-left px-3 py-2.5 font-semibold text-xs border-r border-slate-700 whitespace-nowrap" style={{minWidth:"160px"}}>
+                  Zaměstnanec
+                </th>
+                <th className="px-2 py-2.5 font-semibold text-center border-r border-slate-700 text-slate-200 text-xs whitespace-nowrap" style={{minWidth:"62px"}}>
+                  Brigády
+                </th>
+                {dayNums.map(d => {
+                  const wknd = isWeekend(year, month, d) || isHoliday(year, month, d);
+                  return (
+                    <th key={d} className={`py-1.5 text-center font-medium ${wknd ? "bg-slate-700" : ""}`} style={{minWidth:"46px", width:"46px"}}>
+                      <div className="text-slate-400 text-[9px] leading-tight">{DAYS_SHORT[getDayOfWeek(year, month, d)]}</div>
+                      <div className="text-white font-bold text-xs">{d}</div>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {employees.map((emp, empIdx) => (
+                <tr key={emp.id} className={`${empIdx % 2 === 0 ? "bg-white" : "bg-slate-50"} hover:bg-blue-50/30 transition-colors group`}>
+                  {/* Name */}
+                  <td className={`sticky left-0 z-10 px-3 py-2 border-r border-b border-slate-200 font-medium text-slate-900 whitespace-nowrap ${empIdx % 2 === 0 ? "bg-white" : "bg-slate-50"} group-hover:bg-blue-50/20`}>
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${emp.role === "main" ? "bg-slate-900" : "bg-slate-400"}`}/>
+                      <span>{emp.name}</span>
+                    </div>
+                  </td>
+                  {/* Count */}
+                  <td className="px-1 py-2 text-center border-r border-b border-slate-200">
+                    <ShiftCountBadge count={countShifts(emp.id)} min={emp.shiftMin} max={emp.shiftMax} />
+                  </td>
+                  {/* Days */}
+                  {dayNums.map(d => {
+                    const dk = `${year}-${String(month+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+                    const wknd = isWeekend(year, month, d) || isHoliday(year, month, d);
+                    const shift = getShift(emp.id, dk);
+                    const isActive = activeCell && activeCell.empId === emp.id && activeCell.dateKey === dk;
+
+                    return (
+                      <td key={d}
+                        onClick={() => {
+                          if (!isAdmin) return;
+                          setActiveCell(isActive ? null : { empId: emp.id, dateKey: dk });
+                        }}
+                        className={`
+                          border-b border-slate-100 text-center relative
+                          ${wknd ? "bg-orange-50" : ""}
+                          ${isActive ? "ring-2 ring-blue-500 ring-inset z-10" : ""}
+                          ${isAdmin ? "cursor-pointer hover:ring-1 hover:ring-slate-300 hover:ring-inset" : ""}
+                          transition-all
+                        `}
+                        style={{padding: "7px 2px"}}>
+                        <CellContent shift={shift} />
+
+                        {/* Popup */}
+                        {isActive && (
+                          <div ref={popupRef}
+                            className="absolute z-50 bg-white border border-slate-200 rounded-xl shadow-2xl p-2 w-40"
+                            style={{left: "50%", transform: "translateX(-50%)", top: "calc(100% + 4px)", minWidth: "9rem"}}>
+                            <div className="text-[10px] text-slate-400 font-medium mb-1.5 px-1">
+                              {emp.name.split(" ")[0]} · Den {d}
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              {SHIFT_OPTIONS.map(o => (
+                                <button key={o.value}
+                                  onClick={(e) => { e.stopPropagation(); onSetShift(emp.id, dk, o.value); }}
+                                  className={`text-left px-2 py-1.5 rounded-lg text-xs font-medium border transition-all hover:opacity-80 ${o.color} ${shift === o.value ? "ring-2 ring-offset-1 ring-blue-400" : ""}`}>
+                                  {o.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    // Cell renders the full time label, color-coded
+    function CellContent({ shift }) {
+      if (!shift) return <span className="text-slate-200 text-[9px]">—</span>;
+
+      const configs = {
+        free:     { label: "VOLNO", cls: "bg-emerald-100 text-emerald-700" },
+        unable:   { label: "✗",     cls: "bg-red-100 text-red-600" },
+        possible: { label: "?",     cls: "bg-amber-100 text-amber-600" },
+        morning:  { label: "9–17",  cls: "bg-sky-100 text-sky-800" },
+        evening:  { label: "13–20", cls: "bg-indigo-100 text-indigo-800" },
+        full:     { label: "8–20",  cls: "bg-violet-100 text-violet-800" },
+      };
+      const c = configs[shift];
+      if (!c) return null;
+
+      return (
+        <span className={`cell-label inline-block rounded-md px-1 py-0.5 text-[10px] font-bold leading-tight ${c.cls}`}>
+          {c.label}
+        </span>
+      );
+    }
+
+    function ShiftCountBadge({ count, min, max }) {
+      const over = count > max;
+      const ok = count >= min && count <= max;
+      return (
+        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border
+          ${over ? "bg-red-100 text-red-700 border-red-200"
+          : ok   ? "bg-emerald-100 text-emerald-700 border-emerald-200"
+                 : "bg-slate-100 text-slate-500 border-slate-200"}`}>
+          {count}
+        </span>
+      );
+    }
+
+    // ─── EMPLOYEE PANEL ───────────────────────────────────────────────────────
+
+    function EmployeePanel({ employees, onAdd, onRemove, onUpdate, newEmpName, setNewEmpName, newEmpRole, setNewEmpRole, dragId, dragOver, onDragStart, onDragOver, onDrop, countShifts }) {
+      return (
+        <div className="space-y-3">
+          <div className="bg-slate-50 rounded-lg p-2 border border-slate-200">
+            <div className="text-[10px] font-semibold text-slate-700 mb-1.5">Přidat zaměstnance</div>
+            <input
+              value={newEmpName}
+              onChange={e => setNewEmpName(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && onAdd()}
+              placeholder="Celé jméno…"
+              className="w-full border border-slate-200 rounded px-2 py-1 text-[11px] mb-1.5 focus:outline-none focus:ring-2 focus:ring-blue-400"
+            />
+            <div className="flex gap-1">
+              <select value={newEmpRole} onChange={e => setNewEmpRole(e.target.value)}
+                className="flex-1 border border-slate-200 rounded px-1 py-1 text-[10px] focus:outline-none focus:ring-2 focus:ring-blue-400 min-w-0">
+                <option value="main">Hlavní</option>
+                <option value="brigadier">Brigádník</option>
+              </select>
+              <button onClick={onAdd}
+                className="px-2 py-1 bg-slate-900 text-white text-[10px] rounded hover:bg-slate-700 transition-colors font-medium whitespace-nowrap">
+                + Přidat
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Hlavní zaměstnanci</div>
+            {employees.filter(e => e.role === "main").map(emp => (
+              <EmployeeRow key={emp.id} emp={emp} onRemove={onRemove} onUpdate={onUpdate}
+                dragId={dragId} dragOver={dragOver}
+                onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop}
+                shiftCount={countShifts(emp.id)} />
+            ))}
+            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide mt-2 mb-1.5">Brigádníci</div>
+            {employees.filter(e => e.role === "brigadier").map(emp => (
+              <EmployeeRow key={emp.id} emp={emp} onRemove={onRemove} onUpdate={onUpdate}
+                dragId={dragId} dragOver={dragOver}
+                onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop}
+                shiftCount={countShifts(emp.id)} />
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function EmployeeRow({ emp, onRemove, onUpdate, dragId, dragOver, onDragStart, onDragOver, onDrop, shiftCount }) {
+      const [expanded, setExpanded] = useState(false);
+      return (
+        <div
+          draggable
+          onDragStart={e => onDragStart(e, emp.id)}
+          onDragOver={e => onDragOver(e, emp.id)}
+          onDrop={e => onDrop(e, emp.id)}
+          className={`bg-white border rounded-lg p-2 mb-1 transition-all cursor-grab active:cursor-grabbing
+            ${dragOver === emp.id ? "border-blue-400 shadow-md" : "border-slate-200"}
+            ${dragId === emp.id ? "opacity-40" : ""}`}>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-300 text-sm select-none">⠿</span>
+            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${emp.role === "main" ? "bg-slate-900" : "bg-slate-400"}`}/>
+            <span className="flex-1 text-[11px] font-medium text-slate-900 truncate min-w-0">{emp.name}</span>
+            <span className="text-[10px] text-slate-400 font-mono flex-shrink-0">{shiftCount}s</span>
+            <button onClick={() => setExpanded(v => !v)} className="text-slate-400 hover:text-slate-700 text-[10px] w-4 h-4 flex items-center justify-center flex-shrink-0">
+              {expanded ? "▲" : "▼"}
+            </button>
+            <button onClick={() => onRemove(emp.id)} className="text-slate-300 hover:text-red-500 transition-colors text-xs flex-shrink-0">✕</button>
+          </div>
+          {expanded && (
+            <div className="mt-1.5 pt-1.5 border-t border-slate-100 grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="text-[10px] text-slate-500 block mb-0.5">Min</label>
+                <input type="number" min={0} max={31} value={emp.shiftMin}
+                  onChange={e => onUpdate(emp.id, "shiftMin", +e.target.value)}
+                  className="w-full border border-slate-200 rounded px-1 py-0.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-400"/>
+              </div>
+              <div>
+                <label className="text-[10px] text-slate-500 block mb-0.5">Max</label>
+                <input type="number" min={0} max={31} value={emp.shiftMax}
+                  onChange={e => onUpdate(emp.id, "shiftMax", +e.target.value)}
+                  className="w-full border border-slate-200 rounded px-1 py-0.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-400"/>
+              </div>
+              <div className="col-span-2">
+                <label className="text-[10px] text-slate-500 block mb-0.5">Preference</label>
+                <select value={emp.pref} onChange={e => onUpdate(emp.id, "pref", e.target.value)}
+                  className="w-full border border-slate-200 rounded px-1 py-0.5 text-[10px] focus:outline-none focus:ring-1 focus:ring-blue-400">
+                  <option value="any">Bez preference</option>
+                  <option value="morning">Ráno (9–17)</option>
+                  <option value="evening">Odpoledne (13–20)</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="text-[10px] text-slate-500 block mb-0.5">Role</label>
+                <select value={emp.role} onChange={e => onUpdate(emp.id, "role", e.target.value)}
+                  className="w-full border border-slate-200 rounded px-1 py-0.5 text-[10px] focus:outline-none focus:ring-1 focus:ring-blue-400">
+                  <option value="main">Hlavní zaměstnanec</option>
+                  <option value="brigadier">Brigádník</option>
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─── SETTINGS PANEL ───────────────────────────────────────────────────────
+
+    function SettingsPanel({ employees, season, socialTies, hasSocialTie, toggleSocialTie }) {
+      return (
+        <div className="space-y-3">
+          <div className="bg-slate-50 rounded-lg p-2.5 border border-slate-200">
+            <div className="text-[11px] font-semibold text-slate-700 mb-1">
+              {season === "summer" ? "☀️ Letní režim" : "❄️ Zimní režim"}
+            </div>
+            <div className="text-[10px] text-slate-500 leading-relaxed">
+              {season === "summer"
+                ? "3 zaměstnanci všední dny · 4 o víkendu"
+                : "2 zaměstnanci každý den"}
+              <br/>
+              <span className="text-slate-400">Přepnout v hlavičce.</span>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-semibold text-slate-700 mb-1">🚫 Sociální vazby</div>
+            <div className="text-[10px] text-slate-500 mb-2 leading-relaxed">
+              Dvojice, které <strong>nesmí</strong> pracovat společně.
+            </div>
+            <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+              {employees.map((e1, i) =>
+                employees.slice(i + 1).map(e2 => {
+                  const tied = hasSocialTie(e1.id, e2.id);
+                  return (
+                    <button key={`${e1.id}-${e2.id}`}
+                      onClick={() => toggleSocialTie(e1.id, e2.id)}
+                      className={`w-full text-left px-2 py-1 rounded border text-[10px] font-medium transition-all
+                        ${tied
+                          ? "bg-red-50 border-red-200 text-red-700"
+                          : "bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50"}`}>
+                      {tied ? "🚫 " : "◯ "}{e1.name.split(" ")[0]} + {e2.name.split(" ")[0]}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            {socialTies.length > 0 && (
+              <div className="mt-1.5 text-[10px] text-red-500 font-medium">
+                {socialTies.length} omezení aktivní
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ─── MOUNT ────────────────────────────────────────────────────────────────
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<ShiftScheduler />);
+  </script>
+</body>
+</html>
